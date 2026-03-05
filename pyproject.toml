@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "bdc-lab"
+version = "0.1.0"
+description = "BDC credit analytics and prediction platform"
+authors = [ 
+{name = "Francesco Paolo Ciaramitaro"}
+]
+requires-python = ">=3.10"
+dependencies = [
+"pandas",
+"numpy",
+"matplotlib",
+"scikit-learn",
+"xgboost",
+"yfinance",
+"fredapi",
+"sqlalchemy",
+"psycopg2-binary",
+"python-dotenv",
+"pytest"
+]
+[tool.setuptools.packages.find]
+where = ["src"]

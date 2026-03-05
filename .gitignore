@@ -1,0 +1,23 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Virtual environments
+.venv/
+venv/
+
+# Data files
+data/raw/
+data/interim/
+data/processed/
+
+# Environment Variavles
+.env
+
+# Jupyter
+.ipynd_checkpoints/
+
+# MacOS
+.DS_Store
+

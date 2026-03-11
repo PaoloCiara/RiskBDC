@@ -12,7 +12,7 @@ data/raw/
 data/interim/
 data/processed/
 
-# Environment Variavles
+# Environment Variables
 .env
 
 # Jupyter

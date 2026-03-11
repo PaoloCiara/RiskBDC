@@ -1,0 +1,17 @@
+Metadata-Version: 2.4
+Name: bdc-lab
+Version: 0.1.0
+Summary: BDC credit analytics and prediction platform
+Author: Francesco Paolo Ciaramitaro
+Requires-Python: >=3.10
+Requires-Dist: pandas
+Requires-Dist: numpy
+Requires-Dist: matplotlib
+Requires-Dist: scikit-learn
+Requires-Dist: xgboost
+Requires-Dist: yfinance
+Requires-Dist: fredapi
+Requires-Dist: sqlalchemy
+Requires-Dist: psycopg2-binary
+Requires-Dist: python-dotenv
+Requires-Dist: pytest

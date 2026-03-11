@@ -1,0 +1,11 @@
+pandas
+numpy
+matplotlib
+scikit-learn
+xgboost
+yfinance
+fredapi
+sqlalchemy
+psycopg2-binary
+python-dotenv
+pytest

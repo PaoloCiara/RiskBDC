@@ -1,66 +1,40 @@
 """
 scripts/build_features.py
-Runs the full feature engineering pipeline:
-  1. Load raw prices + dividends (required)
-  2. Load wide macro rates if available (optional — skipped if file missing)
-  3. Build all features
-  4. Save to data/processed/bdc_features.csv
-
-Usage (from project root, venv active):
-    python scripts/build_features.py
-
-Run ingest_prices.py first.  Run ingest_rates.py for macro features.
+─────────────────────────
+Runner: loads raw CSVs → builds all features → saves to processed/.
 """
 
-from pathlib import Path
-
-from bdc_lab.config.settings import PROCESSED_DATA_DIR, RAW_DATA_DIR
+import argparse
+import pandas as pd
+from bdc_lab.config.settings import RAW_DATA_DIR, PROCESSED_DATA_DIR
 from bdc_lab.features.build_features import build_all_features
 from bdc_lab.utils.io import load_csv, save_csv
 
 
+def main(args):
+    print("Loading raw data...")
+    prices    = load_csv(RAW_DATA_DIR / "bdc_prices.csv")
+    dividends = load_csv(RAW_DATA_DIR / "bdc_dividends.csv")
+    rates     = load_csv(RAW_DATA_DIR / "macro_rates.csv")
+
+    print(f"  prices:    {len(prices):,} rows")
+    print(f"  dividends: {len(dividends):,} rows")
+    print(f"  rates:     {len(rates):,} rows")
+
+    print("\nBuilding features...")
+    features = build_all_features(prices, dividends, rates)
+
+    out_path = PROCESSED_DATA_DIR / "bdc_features.csv"
+    save_csv(features, out_path)
+
+    print(f"\nSaved: {out_path}")
+    print(f"  Shape : {features.shape}")
+    print(f"  Tickers: {sorted(features['ticker'].unique().tolist())}")
+    print(f"  Date range: {features['date'].min()} → {features['date'].max()}")
+    print(f"\nColumns:\n  {list(features.columns)}")
+
+
 if __name__ == "__main__":
-    print("\n" + "─" * 55)
-    print("  BDC Feature Engineering")
-    print("─" * 55)
-
-    # ── Required inputs ──────────────────────────────────────────────────────
-    price_path    = RAW_DATA_DIR / "bdc_prices.csv"
-    dividend_path = RAW_DATA_DIR / "bdc_dividends.csv"
-
-    for path in (price_path, dividend_path):
-        if not path.exists():
-            print(f"\n[ERROR] Required file not found: {path}")
-            print("  Run:  python scripts/ingest_prices.py  first.\n")
-            raise SystemExit(1)
-
-    print("\n[1/3] Loading raw data...")
-    prices    = load_csv(price_path)
-    dividends = load_csv(dividend_path)
-    print(f"  Prices:    {len(prices):,} rows across {prices['ticker'].nunique()} tickers")
-    print(f"  Dividends: {len(dividends):,} dividend records")
-
-    # ── Optional macro input ─────────────────────────────────────────────────
-    macro_wide_path = RAW_DATA_DIR / "macro_rates_wide.csv"
-    macro_wide = None
-
-    if macro_wide_path.exists():
-        print("\n[2/3] Loading macro rates (wide)...")
-        macro_wide = load_csv(macro_wide_path)
-        print(f"  Macro:     {len(macro_wide):,} rows  |  columns: {list(macro_wide.columns)}")
-    else:
-        print("\n[2/3] Macro rates file not found — skipping macro features.")
-        print(f"  (Run python scripts/ingest_rates.py to enable macro features)")
-
-    # ── Build features ───────────────────────────────────────────────────────
-    print("\n[3/3] Building features...")
-    features = build_all_features(prices, dividends, macro_wide)
-
-    output_path = PROCESSED_DATA_DIR / "bdc_features.csv"
-    save_csv(features, output_path)
-
-    print(f"\n{'─'*55}")
-    print(f"  Output: {output_path.relative_to(output_path.parents[3])}")
-    print(f"  Shape:  {features.shape[0]:,} rows × {features.shape[1]} columns")
-    print(f"  Columns: {list(features.columns)}")
-    print(f"{'─'*55}\n")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--start", default="2018-01-01")
+    main(parser.parse_args())

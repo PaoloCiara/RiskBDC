@@ -110,7 +110,11 @@ def sidebar():
     start, end = (date_range[0], date_range[1]) if len(date_range) == 2 else (date_min, date_max)
 
     st.sidebar.markdown("---")
+    if st.sidebar.button("🔄 Refresh Data"):
+        st.cache_data.clear()
+        st.rerun()
     st.sidebar.markdown("### 📁 Data Status")
+
     for label, fname in [
         ("Prices", "bdc_prices.csv"),
         ("Dividends", "bdc_dividends.csv"),

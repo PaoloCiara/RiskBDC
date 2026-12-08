@@ -48,38 +48,90 @@ def build_price_features(prices: pd.DataFrame) -> pd.DataFrame:
 
 # ── Dividend features ──────────────────────────────────────────────────────
 
+# A cut must take the regular run-rate at least this far below its recent floor
+DIV_CUT_THRESHOLD = 0.05
+
+
+def build_regular_dividends(dividends: pd.DataFrame) -> pd.DataFrame:
+    """
+    Quarterly *regular* dividend run-rate per ticker, plus a cut label.
+
+    Supplementals and specials are excluded so they don't register as cuts:
+      - payments < 40% of the quarter's largest are treated as supplementals
+      - monthly payers (≥3 large payments): regular = smallest payment that
+        is ≥60% of the quarter's median, × 3
+        (a supplemental paid alongside a monthly one only raises one payment)
+      - quarterly payers: regular = largest payment in the quarter
+    The in-progress quarter (after the last full quarter of data) is dropped.
+
+    Label `reg_div_cut` at quarter q (uses FUTURE data — never a feature):
+      max(run_rate[q], run_rate[q+1]) < (1 - 5%) × min(run_rate[q-3..q-1])
+    i.e. the regular rate drops below its recent floor and stays there.
+    Known noise: yfinance sometimes merges a supplemental into the regular
+    payment (e.g. CSWC before its 2025 switch to monthly).
+
+    Returns: ticker, quarter, quarter_end, reg_run_rate, reg_div_cut,
+             div_growth_1q, div_growth_1y  (growth uses past data only)
+    """
+    divs = dividends.copy()
+    divs["date"] = pd.to_datetime(divs["date"])
+    divs["quarter"] = divs["date"].dt.to_period("Q")
+    last_full_q = (divs["date"].max() + pd.Timedelta(days=1)).to_period("Q") - 1
+    divs = divs[divs["quarter"] <= last_full_q]
+
+    def _regular(g: pd.DataFrame) -> float:
+        big = g.loc[g["dividend"] >= 0.4 * g["dividend"].max(), "dividend"]
+        if len(big) >= 3:
+            # Monthly payer: drop small supplementals (< 60% of the typical
+            # payment); the min of the rest catches a cut made mid-quarter
+            regular = big[big >= 0.6 * big.median()]
+            return regular.min() * 3
+        return big.max()
+
+    reg = (
+        divs.groupby(["ticker", "quarter"])
+        .apply(_regular, include_groups=False)
+        .rename("reg_run_rate")
+        .reset_index()
+    )
+
+    frames = []
+    for ticker, g in reg.groupby("ticker"):
+        g = g.set_index("quarter").reindex(
+            pd.period_range(g["quarter"].min(), g["quarter"].max(), freq="Q")
+        )
+        rr = g["reg_run_rate"]
+        floor_back = pd.concat([rr.shift(k) for k in (1, 2, 3)], axis=1).min(axis=1, skipna=False)
+        level_fwd = pd.concat([rr, rr.shift(-1)], axis=1).max(axis=1, skipna=False)
+        g["reg_div_cut"] = (level_fwd < (1 - DIV_CUT_THRESHOLD) * floor_back).astype(float)
+        g.loc[floor_back.isna() | level_fwd.isna(), "reg_div_cut"] = np.nan
+        g["div_growth_1q"] = rr.pct_change(1, fill_method=None)
+        g["div_growth_1y"] = rr.pct_change(4, fill_method=None)
+        g["ticker"] = ticker
+        frames.append(g.rename_axis("quarter").reset_index())
+
+    out = pd.concat(frames, ignore_index=True)
+    out["quarter_end"] = out["quarter"].dt.end_time.dt.normalize()
+    return out[["ticker", "quarter", "quarter_end", "reg_run_rate",
+                "reg_div_cut", "div_growth_1q", "div_growth_1y"]]
+
+
 def build_dividend_features(
     prices: pd.DataFrame,
     dividends: pd.DataFrame,
 ) -> pd.DataFrame:
-    close_col = "adj_close" if "adj_close" in prices.columns else "close"
-
+    """
+    Daily dividend features (past data only):
+      trailing_12m_div, trailing_div_yield (vs raw close),
+      quarterly_div (regular run-rate), div_growth_1q, div_growth_1y
+    Quarterly values are joined from the END of their quarter, when the
+    quarter's payments are all known.
+    """
     divs = dividends.copy()
     divs["date"] = pd.to_datetime(divs["date"])
     divs = divs.sort_values(["ticker", "date"]).reset_index(drop=True)
 
-    # ── Quarterly dividend aggregation ────────────────────────────────────
-    divs["quarter"] = divs["date"].dt.to_period("Q")
-    quarterly = (
-        divs.groupby(["ticker", "quarter"])["dividend"]
-        .sum()
-        .reset_index()
-        .rename(columns={"dividend": "quarterly_div"})
-    )
-    quarterly["quarter_date"] = quarterly["quarter"].dt.to_timestamp()
-    quarterly = quarterly.sort_values(["ticker", "quarter_date"])
-
-    quarterly["div_growth_1q"] = (
-        quarterly.groupby("ticker")["quarterly_div"].pct_change(1)
-    )
-    quarterly["div_growth_1y"] = (
-        quarterly.groupby("ticker")["quarterly_div"].pct_change(4)
-    )
-    quarterly["div_cut_flag"] = (
-        (quarterly["div_growth_1q"] < -0.05).astype(int)
-    )
-
-    # ── Trailing 12-month dividend — fixed: compute per ticker separately ─
+    # ── Trailing 12-month dividend, per ticker ────────────────────────────
     trailing_frames = []
     for ticker, grp in divs.groupby("ticker"):
         g = grp.set_index("date")["dividend"].sort_index()
@@ -87,15 +139,10 @@ def build_dividend_features(
         trailing.columns = ["date", "trailing_12m_div"]
         trailing["ticker"] = ticker
         trailing_frames.append(trailing)
-
     divs_trailing = pd.concat(trailing_frames, ignore_index=True)
-    divs_trailing["date"] = pd.to_datetime(divs_trailing["date"])
 
-    # ── Merge onto prices ─────────────────────────────────────────────────
     prices_out = prices.copy()
     prices_out["date"] = pd.to_datetime(prices_out["date"])
-
-    # Merge trailing yield
     prices_out = pd.merge_asof(
         prices_out.sort_values("date"),
         divs_trailing.sort_values("date"),
@@ -103,25 +150,23 @@ def build_dividend_features(
         by="ticker",
         direction="backward",
     )
-    prices_out["trailing_div_yield"] = (
-        prices_out["trailing_12m_div"] / prices_out[close_col]
-    )
+    # Raw dividends ÷ raw price (adj_close is already dividend-adjusted)
+    prices_out["trailing_div_yield"] = prices_out["trailing_12m_div"] / prices_out["close"]
 
-    # Merge quarterly div features
-    quarterly_merge = (
-        quarterly[["ticker", "quarter_date", "quarterly_div",
-                   "div_growth_1q", "div_growth_1y", "div_cut_flag"]]
-        .rename(columns={"quarter_date": "date"})
+    # ── Regular run-rate, joined at quarter end ───────────────────────────
+    reg = build_regular_dividends(divs)
+    reg_merge = (
+        reg[["ticker", "quarter_end", "reg_run_rate", "div_growth_1q", "div_growth_1y"]]
+        .rename(columns={"quarter_end": "date", "reg_run_rate": "quarterly_div"})
         .sort_values("date")
     )
     prices_out = pd.merge_asof(
         prices_out.sort_values("date"),
-        quarterly_merge,
+        reg_merge,
         on="date",
         by="ticker",
         direction="backward",
     )
-
     return prices_out
 
 
@@ -193,16 +238,13 @@ def build_nav_features(
     consecutive = (nav["date"] - prev["date"]).dt.days.between(80, 100)
     nav["nav_change_1q"] = (nav["nav_per_share"] / prev["nav_per_share"] - 1).where(consecutive)
 
-    # NII coverage of the dividends paid in the same calendar quarter
-    divs = dividends.copy()
-    divs["date"] = pd.to_datetime(divs["date"])
-    divs["q"] = divs["date"].dt.to_period("Q")
-    q_div = divs.groupby(["ticker", "q"])["dividend"].sum().rename("q_div").reset_index()
-    nav["q"] = nav["date"].dt.to_period("Q")
-    nav = nav.merge(q_div, on=["ticker", "q"], how="left")
+    # NII coverage of the REGULAR dividend for the same calendar quarter
+    reg = build_regular_dividends(dividends)[["ticker", "quarter", "reg_run_rate"]]
+    nav["quarter"] = nav["date"].dt.to_period("Q")
+    nav = nav.merge(reg, on=["ticker", "quarter"], how="left")
     if "nii_per_share" not in nav.columns:
         nav["nii_per_share"] = np.nan
-    nav["nii_div_coverage"] = nav["nii_per_share"] / nav["q_div"]
+    nav["nii_div_coverage"] = nav["nii_per_share"] / nav["reg_run_rate"]
 
     keep = nav[[
         "ticker", "nav_available_date", "date", "nav_per_share",

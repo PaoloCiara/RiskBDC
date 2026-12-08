@@ -3,33 +3,32 @@ discount_model.py
 ─────────────────
 Module 3 — Discount-to-NAV Alpha Model
 
-This is the most interesting model. BDCs trade at persistent premiums or
-discounts to NAV. We model when a discount is likely to revert (long signal)
-or a premium is likely to compress (short/avoid signal).
+BDCs trade at persistent premiums or discounts to NAV. The model ranks which
+discounts are likely to narrow (long) or widen (avoid) over the next quarter.
 
-Target  : forward_discount_change — how much discount_to_nav (price vs the
-          latest *filed* SEC NAV) changes over the next 63 trading days
-
-Signal  : z-score of current discount vs 1-year rolling mean.
-          Extreme discounts in high-quality BDCs → long opportunity.
-
-Model   : XGBoost regressor
-Output  : models/discount_model.pkl
-          data/processed/discount_signals.csv
+Target  : forward_discount_change — change in discount_to_nav (price vs the
+          latest *filed* SEC NAV) over the next 3 month-ends
+Sample  : one row per ticker per month-end (non-daily, to limit overlap)
+CV      : folds by month, gap 3 months (target horizon); judged on per-month
+          cross-sectional IC, since the signal ranks BDCs against each other
+Baselines: "no change" (MAE) and mean reversion, i.e. −z-score (ranking)
+Signal  : cross-sectional tercile of the score → Long / Neutral / Avoid
+Champion: if the model does not beat mean reversion out-of-sample, the
+          published signal is the −z-score ranking (see `source` column)
+Output  : models/discount_model.pkl, data/processed/discount_signals.csv
 """
 
+from pathlib import Path
+
+import joblib
 import numpy as np
 import pandas as pd
-import joblib
-from pathlib import Path
-from sklearn.model_selection import TimeSeriesSplit
-from sklearn.metrics import mean_absolute_error, r2_score
-from sklearn.preprocessing import StandardScaler
-import xgboost as xgb
+
+from bdc_lab.models.evaluation import cross_validate, fit_final, print_report
 
 DISCOUNT_FEATURES = [
     "discount_to_nav",
-    "discount_zscore",           # engineered below
+    "discount_zscore",
     "nav_change_1q",
     "nii_div_coverage",
     "rolling_vol_21d",
@@ -45,158 +44,89 @@ DISCOUNT_FEATURES = [
 ]
 
 TARGET_COL = "forward_discount_change"
+KEY_COL = "month"
+HORIZON_MONTHS = 3
+BASELINE_SIGNAL = "mean reversion (-zscore)"
 
 
 def engineer_discount_features(df: pd.DataFrame) -> pd.DataFrame:
-    """Add discount z-score relative to 252-day rolling mean/std."""
+    """Discount z-score vs its own trailing 252-day mean/std (daily rows)."""
     df = df.copy()
     df["date"] = pd.to_datetime(df["date"])
     df = df.sort_values(["ticker", "date"])
-
-    rolling_mean = (
-        df.groupby("ticker")["discount_to_nav"]
-        .transform(lambda s: s.rolling(252, min_periods=63).mean())
-    )
-    rolling_std = (
-        df.groupby("ticker")["discount_to_nav"]
-        .transform(lambda s: s.rolling(252, min_periods=63).std())
-    )
-    df["discount_zscore"] = (df["discount_to_nav"] - rolling_mean) / (rolling_std + 1e-8)
-
+    g = df.groupby("ticker")["discount_to_nav"]
+    mean = g.transform(lambda s: s.rolling(252, min_periods=63).mean())
+    std = g.transform(lambda s: s.rolling(252, min_periods=63).std())
+    df["discount_zscore"] = (df["discount_to_nav"] - mean) / (std + 1e-8)
+    df["neg_zscore"] = -df["discount_zscore"]
     return df
 
 
 def prepare_discount_dataset(features: pd.DataFrame) -> pd.DataFrame:
     df = engineer_discount_features(features)
-    df = df.sort_values(["ticker", "date"])
+    df[KEY_COL] = df["date"].dt.to_period("M")
+    monthly = df.groupby(["ticker", KEY_COL], as_index=False).last()
+    monthly = monthly.sort_values(["ticker", KEY_COL]).reset_index(drop=True)
 
-    # Target: forward 63-day change in discount
-    df[TARGET_COL] = (
-        df.groupby("ticker")["discount_to_nav"]
-        .shift(-63)
-        - df["discount_to_nav"]
-    )
+    fwd = monthly.groupby("ticker")[[KEY_COL, "discount_to_nav"]].shift(-HORIZON_MONTHS)
+    month_num = monthly[KEY_COL].apply(lambda p: p.ordinal)
+    fwd_num = fwd[KEY_COL].apply(lambda p: p.ordinal if pd.notna(p) else np.nan)
+    exact = (fwd_num - month_num) == HORIZON_MONTHS
+    monthly[TARGET_COL] = (fwd["discount_to_nav"] - monthly["discount_to_nav"]).where(exact)
 
-    cols_needed = DISCOUNT_FEATURES + [TARGET_COL, "date", "ticker"]
-    df = df[[c for c in cols_needed if c in df.columns]]
-    # Only the target and the discount itself are required; XGBoost handles
-    # gaps in the other features (e.g. credit spreads only exist from 2023).
-    df = df.dropna(subset=[TARGET_COL, "discount_to_nav"])
-    # Time order so CV folds are out-of-time
-    return df.sort_values(["date", "ticker"]).reset_index(drop=True)
+    monthly = monthly.dropna(subset=[TARGET_COL, "discount_to_nav"])
+    return monthly.sort_values([KEY_COL, "ticker"]).reset_index(drop=True)
 
 
-def train_discount_model(
-    features: pd.DataFrame,
-    models_dir: Path,
-    n_splits: int = 5,
-) -> dict:
+def train_discount_model(features: pd.DataFrame, models_dir: Path, n_splits: int = 5) -> dict:
     df = prepare_discount_dataset(features)
+    print(f"Training Discount model: {df['ticker'].nunique()} tickers, "
+          f"{len(DISCOUNT_FEATURES)} features, {HORIZON_MONTHS}-month horizon")
 
-    available_feats = [c for c in DISCOUNT_FEATURES if c in df.columns]
-    X = df[available_feats].values
-    y = df[TARGET_COL].values
-
-    scaler = StandardScaler()
-    X_scaled = scaler.fit_transform(X)
-
-    print(f"Training Discount-to-NAV model on {len(df):,} samples")
-    print(f"  Features: {len(available_feats)}  |  CV splits: {n_splits}\n")
-
-    # Targets overlap for 63 trading days; leave that gap between train and
-    # validation (gap is in rows, ~one row per ticker per day).
-    tscv = TimeSeriesSplit(n_splits=n_splits, gap=63 * df["ticker"].nunique())
-    mae_scores, r2_scores, base_mae = [], [], []
-
-    for fold, (train_idx, val_idx) in enumerate(tscv.split(X_scaled)):
-        X_train, X_val = X_scaled[train_idx], X_scaled[val_idx]
-        y_train, y_val = y[train_idx], y[val_idx]
-
-        model = xgb.XGBRegressor(
-            n_estimators=300,
-            max_depth=3,
-            learning_rate=0.05,
-            subsample=0.8,
-            colsample_bytree=0.8,
-            random_state=42,
-            verbosity=0,
-        )
-        model.fit(X_train, y_train, eval_set=[(X_val, y_val)], verbose=False)
-
-        preds = model.predict(X_val)
-        mae = mean_absolute_error(y_val, preds)
-        r2  = r2_score(y_val, preds)
-        mae_scores.append(mae)
-        r2_scores.append(r2)
-        base_mae.append(mean_absolute_error(y_val, np.zeros_like(y_val)))
-        print(f"  Fold {fold+1}: MAE={mae:.4f}  R²={r2:.4f}  (baseline MAE={base_mae[-1]:.4f})")
-
-    final_model = xgb.XGBRegressor(
-        n_estimators=300,
-        max_depth=3,
-        learning_rate=0.05,
-        subsample=0.8,
-        colsample_bytree=0.8,
-        random_state=42,
-        verbosity=0,
+    res = cross_validate(
+        df, DISCOUNT_FEATURES, TARGET_COL, KEY_COL, task="regression",
+        baseline_scores={"no change": 0.0, "mean reversion (-zscore)": "neg_zscore"},
+        n_splits=n_splits, gap=HORIZON_MONTHS,
+        primary="ic", rank_only=frozenset({"mean reversion (-zscore)"}),
     )
-    final_model.fit(X_scaled, y)
+    print_report(res, "per-month cross-sectional IC")
 
-    print(f"\nCV Summary — MAE: {np.mean(mae_scores):.4f} ± {np.std(mae_scores):.4f}"
-          f"  vs baseline (no change) {np.mean(base_mae):.4f}")
-    print(f"CV Summary — R²:  {np.mean(r2_scores):.4f} ± {np.std(r2_scores):.4f}")
-
-    importance = pd.Series(
-        final_model.feature_importances_,
-        index=available_feats,
-    ).sort_values(ascending=False)
-    print("\nTop feature importances:")
-    print(importance.head(8).to_string())
-
+    model = fit_final(df, DISCOUNT_FEATURES, TARGET_COL, "regression", res.best)
     models_dir.mkdir(parents=True, exist_ok=True)
-    joblib.dump(final_model,    models_dir / "discount_model.pkl")
-    joblib.dump(scaler,         models_dir / "discount_scaler.pkl")
-    joblib.dump(available_feats, models_dir / "discount_features.pkl")
-    print(f"\nSaved: {models_dir / 'discount_model.pkl'}")
-
-    return {
-        "model": final_model,
-        "scaler": scaler,
-        "features": available_feats,
-        "cv_mae": np.mean(mae_scores),
-        "cv_r2":  np.mean(r2_scores),
-        "feature_importance": importance,
-    }
+    # Champion: publish the mean-reversion ranking if the model has no edge
+    champion = res.best if res.beats_baseline else BASELINE_SIGNAL
+    print(f"  Published signals will come from: {champion}")
+    joblib.dump({"model": model, "features": DISCOUNT_FEATURES, "name": res.best,
+                 "champion": champion},
+                models_dir / "discount_model.pkl")
+    print(f"  Saved: {models_dir / 'discount_model.pkl'}")
+    return res.summary()
 
 
-def predict_discount_alpha(
-    features: pd.DataFrame,
-    models_dir: Path,
-) -> pd.DataFrame:
+def predict_discount_alpha(features: pd.DataFrame, models_dir: Path) -> pd.DataFrame:
     """
-    Score each BDC for discount reversion opportunity.
-    Returns: ticker, nav_per_share, discount_to_nav, discount_zscore,
-             predicted_discount_change, alpha_signal
+    Score each BDC: predicted 3-month change in discount (positive = discount
+    narrows / premium grows) and a cross-sectional tercile signal.
     """
-    model  = joblib.load(models_dir / "discount_model.pkl")
-    scaler = joblib.load(models_dir / "discount_scaler.pkl")
-    feats  = joblib.load(models_dir / "discount_features.pkl")
-
+    bundle = joblib.load(models_dir / "discount_model.pkl")
     df = engineer_discount_features(features)
     latest = df.groupby("ticker").tail(1).copy()
 
-    X = latest[feats].values
-    X_scaled = scaler.transform(X)
-    preds = model.predict(X_scaled)
-
-    latest["predicted_discount_change"] = preds
-    # Alpha signal: large negative z-score + predicted reversion = BUY signal
+    champion = bundle.get("champion", bundle["name"])
+    if champion == BASELINE_SIGNAL:
+        score = latest["neg_zscore"].to_numpy(dtype=float)
+        latest["predicted_discount_change"] = np.nan  # a ranking, not a forecast
+    else:
+        score = bundle["model"].predict(latest[bundle["features"]])
+        latest["predicted_discount_change"] = score
+    latest["signal_score"] = score
+    latest["source"] = champion
+    rank = pd.Series(score, index=latest.index).rank(pct=True)
     latest["alpha_signal"] = pd.cut(
-        preds,
-        bins=[-np.inf, -0.03, -0.01, 0.01, np.inf],
-        labels=["Avoid", "Neutral", "Watch", "Long"],
+        rank, bins=[0, 1 / 3, 2 / 3, 1.0], labels=["Avoid", "Neutral", "Long"],
+        include_lowest=True,
     )
 
     cols = ["ticker", "date", "close", "nav_per_share", "discount_to_nav", "discount_zscore",
-            "predicted_discount_change", "alpha_signal"]
-    return latest[[c for c in cols if c in latest.columns]].reset_index(drop=True)
+            "predicted_discount_change", "signal_score", "alpha_signal", "source"]
+    return latest[cols].reset_index(drop=True)

@@ -15,6 +15,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from pathlib import Path
 import sys
+import json
 
 # Allow imports from src/
 ROOT = Path(__file__).resolve().parents[1]
@@ -75,6 +76,48 @@ def load_predictions():
         if path.exists():
             preds[name] = load_csv(path)
     return preds
+
+@st.cache_data(ttl=3600)
+def load_model_metrics():
+    path = MODELS_DIR / "model_metrics.json"
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def model_reliability():
+    """Out-of-sample track record of each model vs its simple baseline."""
+    metrics = load_model_metrics()
+    if not metrics:
+        return
+    st.subheader("Model reliability (out-of-sample)")
+    rows = []
+    labels = {"nav": "NAV forecast", "dividend": "Dividend cut", "discount": "Discount signal"}
+    for key, label in labels.items():
+        m = metrics.get(key)
+        if not m:
+            continue
+        primary = m.get("primary_metric") or ("auc" if m["task"] == "classification" else "spearman")
+        best = m["models"][m["best_model"]].get(primary)
+        base_name, base_val = max(
+            ((n, b.get(primary)) for n, b in m["baselines"].items() if b.get(primary) is not None),
+            key=lambda t: t[1], default=("—", None),
+        )
+        rows.append({
+            "Model": label,
+            "Metric": primary.upper() if primary != "spearman" else "Spearman",
+            "Model score": None if best is None else round(best, 3),
+            "Best baseline": base_name,
+            "Baseline score": None if base_val is None else round(base_val, 3),
+            "Edge?": "✅ yes" if m["beats_baseline"] else "❌ no",
+            "Samples": m["n_out_of_fold"],
+        })
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    if any(not metrics[k]["beats_baseline"] for k in labels if k in metrics):
+        st.caption(
+            "Where a model shows no edge, NAV forecasts and discount signals fall back to the "
+            "better baseline (see the `source` column). The dividend model is still shown — "
+            f"treat it as a rough ranking. Trained {metrics.get('trained_at', '')}."
+        )
+
 
 @st.cache_data(ttl=3600)
 def load_rates():
@@ -154,15 +197,17 @@ def tab_overview(features, selected, date_range):
             with cols[i]:
                 nav_score  = nav_df[nav_df["ticker"] == ticker]["predicted_nav_change"].values[0]  if nav_df  is not None and ticker in nav_df["ticker"].values  else None
                 div_prob   = div_df[div_df["ticker"] == ticker]["cut_probability"].values[0]        if div_df  is not None and ticker in div_df["ticker"].values  else None
-                disc_score = disc_df[disc_df["ticker"] == ticker]["predicted_discount_change"].values[0] if disc_df is not None and ticker in disc_df["ticker"].values else None
+                disc_signal = disc_df[disc_df["ticker"] == ticker]["alpha_signal"].values[0] if disc_df is not None and ticker in disc_df["ticker"].values else None
 
                 cur_disc = disc_df[disc_df["ticker"] == ticker]["discount_to_nav"].values[0] if disc_df is not None and "discount_to_nav" in disc_df.columns and ticker in disc_df["ticker"].values else None
 
                 st.markdown(f"**{ticker}**")
                 if cur_disc is not None and pd.notna(cur_disc): st.metric("Price vs NAV", f"{cur_disc:+.1%}")
-                if nav_score  is not None: st.metric("NAV Δ (fwd)", f"{nav_score:+.2%}")
-                if div_prob   is not None: st.metric("Div Cut Prob", f"{div_prob:.1%}")
-                if disc_score is not None: st.metric("Disc Δ (fwd)", f"{disc_score:+.2%}")
+                if nav_score is not None and pd.notna(nav_score): st.metric("NAV Δ (fwd)", f"{nav_score:+.2%}")
+                if div_prob  is not None: st.metric("Div Cut Prob", f"{div_prob:.1%}")
+                if disc_signal is not None: st.metric("Discount signal", str(disc_signal))
+
+        model_reliability()
 
     st.markdown("---")
 

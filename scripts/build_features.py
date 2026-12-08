@@ -7,7 +7,7 @@ Runner: loads raw CSVs → builds all features → saves to processed/.
 import argparse
 import pandas as pd
 from bdc_lab.config.settings import RAW_DATA_DIR, PROCESSED_DATA_DIR
-from bdc_lab.features.build_features import build_all_features
+from bdc_lab.features.build_features import build_all_features, build_regular_dividends
 from bdc_lab.utils.io import load_csv, save_csv
 
 
@@ -38,6 +38,15 @@ def main(args):
     print(f"  Tickers: {sorted(features['ticker'].unique().tolist())}")
     print(f"  Date range: {features['date'].min()} → {features['date'].max()}")
     print(f"\nColumns:\n  {list(features.columns)}")
+
+    # Quarterly regular-dividend table with the cut label (uses future data,
+    # so it is kept out of the feature file and only used as a target)
+    div_q = build_regular_dividends(dividends)
+    div_path = PROCESSED_DATA_DIR / "dividend_quarterly.csv"
+    save_csv(div_q, div_path)
+    n_cuts = int(div_q["reg_div_cut"].sum())
+    print(f"\nSaved: {div_path}  ({n_cuts} regular-dividend cuts in "
+          f"{div_q['reg_div_cut'].notna().sum()} labelled quarters)")
 
 
 if __name__ == "__main__":

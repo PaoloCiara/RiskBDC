@@ -1,0 +1,135 @@
+{
+  "dividend": {
+    "task": "classification",
+    "best_model": "logit",
+    "primary_metric": "auc",
+    "beats_baseline": false,
+    "n_samples": 480,
+    "n_out_of_fold": 321,
+    "span": [
+      "2015Q1",
+      "2026Q1"
+    ],
+    "models": {
+      "xgb": {
+        "auc": 0.5674342105263157,
+        "ap": 0.06374725317792562,
+        "n": 321,
+        "positives": 17,
+        "fold_mean": 0.5841435185185185,
+        "fold_std": 0.15081018518518519
+      },
+      "logit": {
+        "auc": 0.5921052631578948,
+        "ap": 0.1438310417852994,
+        "n": 321,
+        "positives": 17,
+        "fold_mean": 0.8155142914653783,
+        "fold_std": 0.00971719001610305
+      }
+    },
+    "baselines": {
+      "low NII coverage": {
+        "auc": 0.6298758865248228,
+        "ap": 0.13657635863564288,
+        "n": 200,
+        "positives": 12
+      },
+      "last quarter's dividend drop": {
+        "auc": 0.5782701238390092,
+        "ap": 0.07548143819174877,
+        "n": 321,
+        "positives": 17
+      }
+    }
+  },
+  "trained_at": "2026-12-08T17:22:32+00:00",
+  "discount": {
+    "task": "regression",
+    "best_model": "xgb",
+    "primary_metric": "ic",
+    "beats_baseline": false,
+    "n_samples": 828,
+    "n_out_of_fold": 783,
+    "span": [
+      "2015-03",
+      "2026-09"
+    ],
+    "models": {
+      "xgb": {
+        "mae": 0.08175345327714077,
+        "spearman": 0.1657044624781529,
+        "ic": 0.025756989557793118,
+        "hit_rate": 0.5363984674329502,
+        "fold_mean": 0.18297021549544384,
+        "fold_std": 0.24103098239924584
+      },
+      "ridge": {
+        "mae": 0.0939471519356787,
+        "spearman": 0.05069401573722942,
+        "ic": -0.03026973026973029,
+        "hit_rate": 0.5019157088122606,
+        "fold_mean": 0.00851018599917061,
+        "fold_std": 0.15661594609994106
+      }
+    },
+    "baselines": {
+      "no change": {
+        "mae": 0.07407515189799328,
+        "spearman": null,
+        "ic": null,
+        "hit_rate": 0.0
+      },
+      "mean reversion (-zscore)": {
+        "mae": null,
+        "spearman": 0.070954207075594,
+        "ic": 0.11337500882955431,
+        "hit_rate": null
+      }
+    }
+  },
+  "nav": {
+    "task": "regression",
+    "best_model": "xgb",
+    "primary_metric": "spearman",
+    "beats_baseline": false,
+    "n_samples": 252,
+    "n_out_of_fold": 236,
+    "span": [
+      "2019Q4",
+      "2026Q2"
+    ],
+    "models": {
+      "xgb": {
+        "mae": 0.01844285663489254,
+        "spearman": 0.26458895116295883,
+        "ic": 0.4685314685314686,
+        "hit_rate": 0.5889830508474576,
+        "fold_mean": 0.3941211220283867,
+        "fold_std": 0.29884819366777743
+      },
+      "ridge": {
+        "mae": 0.024879861455732604,
+        "spearman": 0.2259634598647969,
+        "ic": 0.4324475524475525,
+        "hit_rate": 0.5847457627118644,
+        "fold_mean": 0.4597611950420262,
+        "fold_std": 0.2111780202880563
+      }
+    },
+    "baselines": {
+      "no change": {
+        "mae": 0.01782179112554504,
+        "spearman": null,
+        "ic": null,
+        "hit_rate": 0.0211864406779661
+      },
+      "last change repeats": {
+        "mae": 0.01957905723144218,
+        "spearman": 0.46390122307000115,
+        "ic": 0.5045104895104895,
+        "hit_rate": 0.6812227074235808
+      }
+    }
+  }
+}

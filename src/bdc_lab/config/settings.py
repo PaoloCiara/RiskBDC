@@ -39,6 +39,7 @@ RATE_SERIES = {
 }
 
 # ── Model Config ───────────────────────────────────────────────────────────
+PRICE_START_DATE = "2015-01-01"   # Far enough back for 252-day rolling features
 RANDOM_STATE   = 42
 TEST_SIZE      = 0.2
 ROLLING_VOL    = 21    # days

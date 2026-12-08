@@ -20,7 +20,11 @@ dependencies = [
 "sqlalchemy",
 "psycopg2-binary",
 "python-dotenv",
-"pytest"
+"pytest",
+"requests",
+"joblib",
+"plotly",
+"streamlit"
 ]
 [tool.setuptools.packages.find]
 where = ["src"]

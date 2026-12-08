@@ -15,3 +15,7 @@ Requires-Dist: sqlalchemy
 Requires-Dist: psycopg2-binary
 Requires-Dist: python-dotenv
 Requires-Dist: pytest
+Requires-Dist: requests
+Requires-Dist: joblib
+Requires-Dist: plotly
+Requires-Dist: streamlit

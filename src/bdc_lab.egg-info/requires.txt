@@ -9,3 +9,7 @@ sqlalchemy
 psycopg2-binary
 python-dotenv
 pytest
+requests
+joblib
+plotly
+streamlit

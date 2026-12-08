@@ -16,13 +16,19 @@ def main(args):
     prices    = load_csv(RAW_DATA_DIR / "bdc_prices.csv")
     dividends = load_csv(RAW_DATA_DIR / "bdc_dividends.csv")
     rates     = load_csv(RAW_DATA_DIR / "macro_rates.csv")
+    sec_path  = RAW_DATA_DIR / "bdc_sec_fundamentals.csv"
+    sec       = load_csv(sec_path) if sec_path.exists() else None
+    if sec is None:
+        print("  [WARN] No SEC fundamentals — run scripts/ingest_sec.py for real NAV")
 
     print(f"  prices:    {len(prices):,} rows")
     print(f"  dividends: {len(dividends):,} rows")
     print(f"  rates:     {len(rates):,} rows")
+    if sec is not None:
+        print(f"  sec:       {len(sec):,} rows")
 
     print("\nBuilding features...")
-    features = build_all_features(prices, dividends, rates)
+    features = build_all_features(prices, dividends, rates, sec)
 
     out_path = PROCESSED_DATA_DIR / "bdc_features.csv"
     save_csv(features, out_path)

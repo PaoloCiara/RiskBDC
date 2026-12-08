@@ -23,6 +23,9 @@ import xgboost as xgb
 
 DIV_FEATURES = [
     "trailing_div_yield",
+    "nii_div_coverage",
+    "discount_to_nav",
+    "nav_change_1q",
     "div_growth_1q",
     "div_growth_1y",
     "rolling_vol_21d",
@@ -52,9 +55,10 @@ def prepare_div_dataset(features: pd.DataFrame) -> pd.DataFrame:
     df["future_div_cut"] = df.groupby("ticker")[TARGET_COL].shift(-63)
 
     cols_needed = DIV_FEATURES + ["future_div_cut", "date", "ticker"]
-    df = df[cols_needed].dropna()
-
-    return df
+    # Only the target is required; XGBoost handles gaps in features
+    df = df[cols_needed].dropna(subset=["future_div_cut"])
+    # Time order so CV folds are out-of-time
+    return df.sort_values(["date", "ticker"]).reset_index(drop=True)
 
 
 def train_dividend_model(
@@ -79,7 +83,8 @@ def train_dividend_model(
     print(f"  Cut rate: {cut_rate:.1%}  |  Features: {len(DIV_FEATURES)}")
     print(f"  Time-series CV with {n_splits} splits...\n")
 
-    tscv = TimeSeriesSplit(n_splits=n_splits)
+    # Targets look 63 trading days ahead; keep that gap between folds
+    tscv = TimeSeriesSplit(n_splits=n_splits, gap=63 * df["ticker"].nunique())
     auc_scores, ap_scores = [], []
 
     for fold, (train_idx, val_idx) in enumerate(tscv.split(X_scaled)):
@@ -168,7 +173,7 @@ def predict_dividend_risk(
     latest = df.groupby("ticker").tail(1).copy()
 
     available = [c for c in DIV_FEATURES if c in latest.columns]
-    X = latest[available].fillna(0).values
+    X = latest[available].values
     X_scaled = scaler.transform(X)
     probs = model.predict_proba(X_scaled)[:, 1]
 

@@ -156,7 +156,10 @@ def tab_overview(features, selected, date_range):
                 div_prob   = div_df[div_df["ticker"] == ticker]["cut_probability"].values[0]        if div_df  is not None and ticker in div_df["ticker"].values  else None
                 disc_score = disc_df[disc_df["ticker"] == ticker]["predicted_discount_change"].values[0] if disc_df is not None and ticker in disc_df["ticker"].values else None
 
+                cur_disc = disc_df[disc_df["ticker"] == ticker]["discount_to_nav"].values[0] if disc_df is not None and "discount_to_nav" in disc_df.columns and ticker in disc_df["ticker"].values else None
+
                 st.markdown(f"**{ticker}**")
+                if cur_disc is not None and pd.notna(cur_disc): st.metric("Price vs NAV", f"{cur_disc:+.1%}")
                 if nav_score  is not None: st.metric("NAV Δ (fwd)", f"{nav_score:+.2%}")
                 if div_prob   is not None: st.metric("Div Cut Prob", f"{div_prob:.1%}")
                 if disc_score is not None: st.metric("Disc Δ (fwd)", f"{disc_score:+.2%}")
@@ -178,7 +181,7 @@ def tab_overview(features, selected, date_range):
         labels={close_col: "Price ($)", "date": ""},
     )
     fig.update_layout(legend_title="Ticker", height=400)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
     # Volatility comparison
     vol_latest = (
@@ -196,7 +199,7 @@ def tab_overview(features, selected, date_range):
         labels={"rolling_vol_21d": "Volatility", "ticker": ""},
     )
     fig2.update_layout(showlegend=False, height=320)
-    st.plotly_chart(fig2, use_container_width=True)
+    st.plotly_chart(fig2, width="stretch")
 
 
 # ── Tab: Dividend Risk ─────────────────────────────────────────────────────
@@ -225,13 +228,13 @@ def tab_dividend(features, selected, date_range):
         fig.add_hline(y=35, line_dash="dash", line_color="orange",
                       annotation_text="Elevated threshold (35%)")
         fig.update_layout(height=360, showlegend=False)
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
         st.dataframe(
             display[["ticker", "cut_probability", "div_risk_label"]]
             .rename(columns={"cut_probability": "Cut Prob (%)",
                              "div_risk_label": "Risk Label"}),
-            use_container_width=True,
+            width="stretch",
         )
     else:
         st.info("Train the dividend model to see predictions.")
@@ -253,7 +256,7 @@ def tab_dividend(features, selected, date_range):
             labels={"trailing_div_yield": "Yield", "date": ""},
         )
         fig3.update_layout(height=360, yaxis_tickformat=".1%")
-        st.plotly_chart(fig3, use_container_width=True)
+        st.plotly_chart(fig3, width="stretch")
 
 
 # ── Tab: NAV & Discount ────────────────────────────────────────────────────
@@ -282,7 +285,7 @@ def tab_nav(features, selected, date_range):
                 labels={"predicted_nav_change": "Predicted NAV Δ (%)", "ticker": ""},
             )
             fig.update_layout(height=360, showlegend=False)
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
 
     with col2:
         if disc_df is not None:
@@ -301,26 +304,47 @@ def tab_nav(features, selected, date_range):
                 fig2.add_hline(y=-1.5, line_dash="dash", line_color="green",
                                annotation_text="Potential long zone")
                 fig2.update_layout(height=360, showlegend=False)
-                st.plotly_chart(fig2, use_container_width=True)
+                st.plotly_chart(fig2, width="stretch")
 
     st.markdown("---")
 
-    # Drawdown history
     df = features[
         (features["ticker"].isin(selected)) &
         (features["date"] >= date_range[0]) &
         (features["date"] <= date_range[1])
     ]
-    if "drawdown_252d" in df.columns:
+
+    # Premium / discount to the latest filed SEC NAV
+    if "discount_to_nav" in df.columns:
         fig3 = px.line(
-            df.dropna(subset=["drawdown_252d"]),
-            x="date", y="drawdown_252d", color="ticker",
-            title="252-Day Drawdown (NAV Proxy)",
+            df.dropna(subset=["discount_to_nav"]),
+            x="date", y="discount_to_nav", color="ticker",
+            title="Premium / Discount to Reported NAV (latest SEC filing)",
             template="plotly_dark",
-            labels={"drawdown_252d": "Drawdown", "date": ""},
+            labels={"discount_to_nav": "Price / NAV − 1", "date": ""},
         )
-        fig3.update_layout(height=360, yaxis_tickformat=".1%")
-        st.plotly_chart(fig3, use_container_width=True)
+        fig3.add_hline(y=0, line_dash="dot", line_color="#a0aec0")
+        fig3.update_layout(height=380, yaxis_tickformat=".0%")
+        st.plotly_chart(fig3, width="stretch")
+        st.caption(
+            "NAV is joined from the date each 10-Q/10-K was filed (no look-ahead). "
+            "Gaps mean no quarterly NAV was available in XBRL (mostly pre-2022)."
+        )
+
+    # Reported NAV per share history
+    if "nav_per_share" in df.columns:
+        nav_hist = (
+            df.dropna(subset=["nav_date"])
+            .drop_duplicates(subset=["ticker", "nav_date"])
+        )
+        fig4 = px.line(
+            nav_hist, x="nav_date", y="nav_per_share", color="ticker",
+            markers=True, title="Reported NAV per Share (quarter-end)",
+            template="plotly_dark",
+            labels={"nav_per_share": "NAV / share ($)", "nav_date": ""},
+        )
+        fig4.update_layout(height=380)
+        st.plotly_chart(fig4, width="stretch")
 
 
 # ── Tab: Macro Environment ─────────────────────────────────────────────────
@@ -360,7 +384,7 @@ def tab_macro(features, selected, date_range):
             height=360,
             yaxis_title="Rate (%)",
         )
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
     with col2:
         fig2 = go.Figure()
@@ -378,7 +402,7 @@ def tab_macro(features, selected, date_range):
             height=360,
             yaxis_title="Spread (bps)",
         )
-        st.plotly_chart(fig2, use_container_width=True)
+        st.plotly_chart(fig2, width="stretch")
 
     # Yield curve spread
     if "yield_curve_spread" in rate_filtered.columns or True:
@@ -397,7 +421,7 @@ def tab_macro(features, selected, date_range):
             )
             fig3.add_hline(y=0, line_color="red", line_dash="dash")
             fig3.update_layout(height=300)
-            st.plotly_chart(fig3, use_container_width=True)
+            st.plotly_chart(fig3, width="stretch")
 
 
 # ── Tab: Single BDC Deep Dive ──────────────────────────────────────────────
@@ -424,6 +448,12 @@ def tab_deep_dive(features, selected, date_range):
 
     fig.add_trace(go.Scatter(x=df["date"], y=df[close_col], name="Price",
                              line=dict(color="#63b3ed")), row=1, col=1)
+    if "nav_per_share" in df.columns:
+        # Raw close vs NAV (adj_close would distort the comparison)
+        fig.add_trace(go.Scatter(x=df["date"], y=df["close"], name="Close (unadjusted)",
+                                 line=dict(color="#90cdf4", width=1)), row=1, col=1)
+        fig.add_trace(go.Scatter(x=df["date"], y=df["nav_per_share"], name="Reported NAV",
+                                 line=dict(color="#68d391", shape="hv")), row=1, col=1)
     if "price_ma_20" in df.columns:
         fig.add_trace(go.Scatter(x=df["date"], y=df["price_ma_20"], name="MA20",
                                  line=dict(color="#f6ad55", dash="dot")), row=1, col=1)
@@ -447,18 +477,21 @@ def tab_deep_dive(features, selected, date_range):
         showlegend=True,
         title=f"{ticker} — Technical Overview",
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
     # Stats table
     st.subheader(f"{ticker} — Latest Metrics")
     latest = df.sort_values("date").tail(1)
-    metric_cols = [close_col, "daily_return", "rolling_vol_21d",
+    metric_cols = [close_col, "nav_per_share", "nav_date", "discount_to_nav",
+                   "nav_change_1q", "nii_div_coverage",
+                   "daily_return", "rolling_vol_21d",
                    "drawdown_252d", "trailing_div_yield",
                    "div_growth_1q", "sofr", "hy_spread"]
     display_cols = [c for c in metric_cols if c in latest.columns]
     st.dataframe(
-        latest[display_cols].T.rename(columns={latest.index[-1]: "Value"}),
-        use_container_width=True,
+        # Mixed types (dates + numbers) in one column → render as text
+        latest[display_cols].T.rename(columns={latest.index[-1]: "Value"}).astype(str),
+        width="stretch",
     )
 
 
